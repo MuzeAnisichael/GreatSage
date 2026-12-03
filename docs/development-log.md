@@ -1,5 +1,9 @@
 # 开发日志
 
+## 2026-12-03 · 拆分 Runtime 第 1 片：后台记忆任务
+
+用户选定先拆分 `Runtime`。摘要压缩、LangMem 提取、向量索引、提取请求／状态／失败标记及其运行身份从 [runtime.py](../greatsage/runtime.py) 移到新的 [memory_jobs.py](../greatsage/memory_jobs.py) `MemoryJobs`；`Runtime` 保留原方法名作为转发入口和只读属性（`compression_task`、`memory_extraction_task`、`memory_extraction_epoch`），会话切换改调 `MemoryJobs.revoke`。`request_bytes` 移到 [budget.py](../greatsage/budget.py) 并由 runtime 重新导出。行为、事件、持久化文件名与接口不变；runtime.py 从 2037 行降到约 1730 行。验证：Linux 本地全量 pytest 482 passed／10 skipped，与改动前基线一致；Windows CI 见 PR。下一片按计划拆播放协调。
+
 ## 2026-11-27 · 交接入口与路线图状态
 
 [agent.md](../agent.md) 开头新增当前进度与项目注意事项，汇总 v0.9 交付状态、未验收项、下一阶段待确认，以及权限、来源、隔离、数据、验证和环境的硬约束，细节链接现有文档与经验条目。[路线图](roadmap.md)标明 v0.9 已交付、下一阶段待确认。仅文档改动；检查了差异和链接目标，未运行应用测试。

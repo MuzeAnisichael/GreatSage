@@ -65,7 +65,8 @@ Electron 管理主窗口、桌宠、托盘和本地服务生命周期；Python �
 | desktop/main.cjs、preload.cjs | 窗口、托盘、受限桌面接口、本地后端启动与连接凭据 |
 | ui/ | 控制台、桌宠、语音播放、状态和日志展示 |
 | greatsage/server.py | 有认证的本地 HTTP／WebSocket 接口与输入校验 |
-| greatsage/runtime.py | 音频任务、行为预设、上下文、回复、播放、压缩与记忆提取调度 |
+| greatsage/runtime.py | 音频任务、行为预设、上下文、回复与播放；后台记忆入口转发到 memory_jobs |
+| greatsage/memory_jobs.py | 空闲时摘要压缩、LangMem 提取、向量索引及其身份复核与失败标记 |
 | greatsage/sessions.py、ui/session-workspace.js | 持久当前会话入口、会话元数据与显式切换；不复制会话正文 |
 | greatsage/audio.py、winloopback.py | 麦克风、系统／进程回环、PCM 转换与线程队列 |
 | greatsage/echo.py | 播放参考及自身声音抑制；不是完整 AEC |
