@@ -1,5 +1,9 @@
 # 开发日志
 
+## 2026-12-04 · 拆分 Runtime 第 2 片：播放与回声参考
+
+分句合成／翻译、已签发音频缓存、播放与停止回执、回声参考和过期清理从 [runtime.py](../greatsage/runtime.py) 移到新的 [playback.py](../greatsage/playback.py) `Playback`。`Runtime` 保留 `_speak_worker`、`playback` 转发入口和 `playing`、`audio_cache`、`echo`、`pending_stop` 等只读属性，`interrupt` 改调 `Playback.stop`，定时清理改调 `Playback.prune`。代际、会话与数据代际仍由 `Runtime` 持有，回执校验逻辑原样搬迁。测试仅把 `decode_reference` 的打桩路径改到新模块。runtime.py 从 1728 行降到 1622 行。验证：Linux 全量 pytest 482 passed／10 skipped，与基线一致；Windows CI 见 PR。
+
 ## 2026-12-03 · 拆分 Runtime 第 1 片：后台记忆任务
 
 用户选定先拆分 `Runtime`。摘要压缩、LangMem 提取、向量索引、提取请求／状态／失败标记及其运行身份从 [runtime.py](../greatsage/runtime.py) 移到新的 [memory_jobs.py](../greatsage/memory_jobs.py) `MemoryJobs`；`Runtime` 保留原方法名作为转发入口和只读属性（`compression_task`、`memory_extraction_task`、`memory_extraction_epoch`），会话切换改调 `MemoryJobs.revoke`。`request_bytes` 移到 [budget.py](../greatsage/budget.py) 并由 runtime 重新导出。行为、事件、持久化文件名与接口不变；runtime.py 从 2037 行降到约 1730 行。验证：Linux 本地全量 pytest 482 passed／10 skipped，与改动前基线一致；Windows CI 见 PR。下一片按计划拆播放协调。

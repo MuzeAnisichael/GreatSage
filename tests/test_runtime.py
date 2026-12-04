@@ -206,7 +206,7 @@ async def test_user_can_repeat_assistant_words_without_text_only_echo_suppressio
 
 
 async def speech_clips(runtime, monkeypatch, texts, trace="test-trace"):
-    monkeypatch.setattr("greatsage.runtime.decode_reference", lambda *_: b"\x10\x00" * 16000)
+    monkeypatch.setattr("greatsage.playback.decode_reference", lambda *_: b"\x10\x00" * 16000)
     events, sentences = asyncio.Queue(), asyncio.Queue()
     runtime.subscribers.add(events)
     for text in texts:

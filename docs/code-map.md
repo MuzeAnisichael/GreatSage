@@ -28,8 +28,9 @@ GreatSage/
 │  └─ pet.html / pet.js / pet.css    桌宠
 ├─ greatsage/
 │  ├─ __main__.py / server.py        本地服务入口、认证与路由
-│  ├─ runtime.py                    前台交互协调，转发后台记忆入口
+│  ├─ runtime.py                    前台交互协调，转发后台记忆与播放入口
 │  ├─ memory_jobs.py                空闲时摘要压缩、记忆提取与向量索引
+│  ├─ playback.py                   分句合成、播放回执、停止回执与回声参考
 │  ├─ audio.py / winloopback.py      Windows 采集
 │  ├─ continuation.py               日期范围、原句分类、简报局部修改
 │  ├─ correction_voice.py           绑定文档版本的麦克风录制与分段转写
@@ -84,7 +85,7 @@ GreatSage/
 | 文字回答、旁听与主动回应 | [ui/app.js](../ui/app.js) 的消息提交监听器；`POST /api/chat` | [runtime.py](../greatsage/runtime.py): `chat`, `_route_message`, `_should_reply`, `_consider_proactive`, `submit_message`, `_respond`；策略辅助在 [decisions.py](../greatsage/decisions.py) | [test_runtime.py](../tests/test_runtime.py), [test_runtime_v02.py](../tests/test_runtime_v02.py) |
 | API / Ollama 流式聊天 | `POST /api/providers/test`；服务端 `test_provider` | [providers.py](../greatsage/providers.py): `Providers.stream_chat` → [chat_models.py](../greatsage/chat_models.py): `stream_chat`；`MeteredChatOpenAI`, `NamedToolChatOllama` | [test_providers.py](../tests/test_providers.py), [test_probe_providers.py](../tests/test_probe_providers.py) |
 | 全局指令与现成 Skills | [ui/app.js](../ui/app.js): `refreshSkills`；`/api/skills` 系列接口 | [skills.py](../greatsage/skills.py): `SkillsManager.import_path`, `select`, `set_enabled`；[runtime.py](../greatsage/runtime.py): `_build_context` | [test_skills.py](../tests/test_skills.py), [test_runtime.py](../tests/test_runtime.py) |
-| 语音语言、音色与播放 | [ui/app.js](../ui/app.js): `AudioPlayer.enqueue`, `next`, `stop`, `notify`；`POST /api/playback` | [runtime.py](../greatsage/runtime.py): `_speak_worker`, `playback`，校验每句身份／顺序与一次性停止回执；[providers.py](../greatsage/providers.py): `synthesize`, `voices` | [test_providers.py](../tests/test_providers.py), [test_runtime.py](../tests/test_runtime.py), [test_audio_player.py](../tests/test_audio_player.py), [scripts/smoke_desktop.cjs](../scripts/smoke_desktop.cjs) |
+| 语音语言、音色与播放 | [ui/app.js](../ui/app.js): `AudioPlayer.enqueue`, `next`, `stop`, `notify`；`POST /api/playback` | [runtime.py](../greatsage/runtime.py): `_speak_worker`, `playback`, `interrupt`（转发／发起停止）；[playback.py](../greatsage/playback.py): `Playback.speak_worker`, `receipt`, `stop`, `prune`，校验每句身份／顺序与一次性停止回执；[providers.py](../greatsage/providers.py): `synthesize`, `voices` | [test_providers.py](../tests/test_providers.py), [test_runtime.py](../tests/test_runtime.py), [test_audio_player.py](../tests/test_audio_player.py), [scripts/smoke_desktop.cjs](../scripts/smoke_desktop.cjs) |
 | 继续旧会话、新会话与重启入口 | [ui/session-workspace.js](../ui/session-workspace.js): `setupSessionWorkspace`；`GET/POST /api/sessions`、`POST /api/sessions/{id}/activate` | [runtime.py](../greatsage/runtime.py): `activate_session`, `reset_session`, `_switch_session`, `note_interaction`；[sessions.py](../greatsage/sessions.py): `SessionsMixin.active_session`, `activate_session`, `sessions`；历史分页仍由 `MemoryStore.history_page` 提供 | [test_sessions.py](../tests/test_sessions.py), [test_workbench_api.py](../tests/test_workbench_api.py) |
 | 切换中断、旧审批与迟到结果 | `session` 事件、会话工作台与显式继续任务 | [runtime.py](../greatsage/runtime.py): `_switch_session`, `_wait_session_cleanup`, `_invalidate_audio`, `_respond`；[tasks.py](../greatsage/tasks.py): `suspend_for_session`, `_stop_active`, `_guard`, `_schedule`, `resume` | [test_task_session_lifecycle.py](../tests/test_task_session_lifecycle.py), [test_sessions.py](../tests/test_sessions.py) |
 | 按会话查任务与产物 | [ui/work.js](../ui/work.js): `setSessionFilter`, `refreshTasks`；`GET /api/tasks?session_id=...`、`/api/artifacts?session_id=...` | [task_store.py](../greatsage/task_store.py): `tasks`；[artifacts.py](../greatsage/artifacts.py): `artifacts`，含跨会话修订任务关联 | [test_workbench_api.py](../tests/test_workbench_api.py) |
@@ -144,7 +145,7 @@ flowchart LR
     O --> L["Providers.stream_chat → chat_models.stream_chat"]
     L --> O
     O -. "response_delta / WebSocket" .-> UI["ui/app.js onEvent"]
-    O -. "speech_queue" .-> V["Runtime._speak_worker → Providers.synthesize"]
+    O -. "speech_queue" .-> V["Playback.speak_worker → Providers.synthesize"]
     V -. "audio 事件" .-> P["AudioPlayer.enqueue → next"]
     P --> F["POST /api/playback → Runtime.playback"]
 ```
