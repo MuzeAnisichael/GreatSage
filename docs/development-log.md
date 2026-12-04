@@ -1,5 +1,9 @@
 # 开发日志
 
+## 2026-12-04 · 拆分 Runtime 第 3 片：回应判断与回答
+
+旁听语义判断、主动回应、显式“记住”与冲突检查、语义检索、上下文组装和流式回答从 [runtime.py](../greatsage/runtime.py) 移到新的 [reply.py](../greatsage/reply.py) `Responder`；`plain_speech` 随之移动。`Runtime` 保留 `_should_reply`、`_respond`、`_build_context`、`add_memory_checked` 等同名转发和 `proactive_seen` 属性，`Responder` 内部互相调用仍经过 `Runtime`，测试里的实例覆盖继续生效。删除从未读取的 `Runtime.last_decision`。消息路由、会话和代际仍由 `Runtime` 持有。runtime.py 从 1622 行降到 1216 行。验证：Linux 全量 pytest 482 passed／10 skipped，与基线一致；Windows CI 见 PR。
+
 ## 2026-12-04 · 拆分 Runtime 第 2 片：播放与回声参考
 
 分句合成／翻译、已签发音频缓存、播放与停止回执、回声参考和过期清理从 [runtime.py](../greatsage/runtime.py) 移到新的 [playback.py](../greatsage/playback.py) `Playback`。`Runtime` 保留 `_speak_worker`、`playback` 转发入口和 `playing`、`audio_cache`、`echo`、`pending_stop` 等只读属性，`interrupt` 改调 `Playback.stop`，定时清理改调 `Playback.prune`。代际、会话与数据代际仍由 `Runtime` 持有，回执校验逻辑原样搬迁。测试仅把 `decode_reference` 的打桩路径改到新模块。runtime.py 从 1728 行降到 1622 行。验证：Linux 全量 pytest 482 passed／10 skipped，与基线一致；Windows CI 见 PR。

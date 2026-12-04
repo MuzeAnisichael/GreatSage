@@ -28,9 +28,10 @@ GreatSage/
 │  └─ pet.html / pet.js / pet.css    桌宠
 ├─ greatsage/
 │  ├─ __main__.py / server.py        本地服务入口、认证与路由
-│  ├─ runtime.py                    前台交互协调，转发后台记忆与播放入口
+│  ├─ runtime.py                    音频与会话协调、消息路由，转发记忆／播放／回答入口
 │  ├─ memory_jobs.py                空闲时摘要压缩、记忆提取与向量索引
 │  ├─ playback.py                   分句合成、播放回执、停止回执与回声参考
+│  ├─ reply.py                      回应判断、显式记忆、上下文组装与流式回答
 │  ├─ audio.py / winloopback.py      Windows 采集
 │  ├─ continuation.py               日期范围、原句分类、简报局部修改
 │  ├─ correction_voice.py           绑定文档版本的麦克风录制与分段转写
@@ -82,19 +83,19 @@ GreatSage/
 | 连续语音、待确认话轮与最终转写 | `transcript`、`speech_start`、`voice_turn` 事件；[ui/app.js](../ui/app.js): `addTranscript`, `markUnfinishedTranscripts`, `resetTranscripts` | [voice_turns.py](../greatsage/voice_turns.py): `make_turn`, `records`, `activity`, `turn_id`；[voice_pipeline.py](../greatsage/voice_pipeline.py): `_SegmentProcessor.process_frame`, `_audio`；[runtime.py](../greatsage/runtime.py): `_handle_segment`, `voice_activity`；转写回调 `_streaming_transcript` → `_flush_streaming_turn` → `_commit_streaming_turn` → `_accept_transcript` | [test_voice_turns.py](../tests/test_voice_turns.py), [test_voice_runtime.py](../tests/test_voice_runtime.py), [test_streaming_commit.py](../tests/test_streaming_commit.py), [test_voice_pipeline.py](../tests/test_voice_pipeline.py), [scripts/smoke_desktop.cjs](../scripts/smoke_desktop.cjs) |
 | 继续说话时延后回应 | `voice_turn`、`decision` 事件；首页音源状态 | [runtime.py](../greatsage/runtime.py): `_route_voice_message`, `_voice_busy`, `_defer_voice_message`, `_flush_pending_voice` → `_route_message`；已确认原文先存储，延后的回应触发只保留最新一轮 | [test_voice_turns.py](../tests/test_voice_turns.py), [test_streaming_commit.py](../tests/test_streaming_commit.py) |
 | 识别、断句、打断与回声 | `POST /api/interrupt`；`transcript`, `speech_start`, `interrupt` 事件 | [segmentation.py](../greatsage/segmentation.py): `Segmenter.feed`；[runtime.py](../greatsage/runtime.py): `_transcribe`, `interrupt`；[providers.py](../greatsage/providers.py): `Providers.transcribe`；[echo.py](../greatsage/echo.py) | [test_segmentation.py](../tests/test_segmentation.py), [test_echo.py](../tests/test_echo.py), [test_runtime.py](../tests/test_runtime.py) |
-| 文字回答、旁听与主动回应 | [ui/app.js](../ui/app.js) 的消息提交监听器；`POST /api/chat` | [runtime.py](../greatsage/runtime.py): `chat`, `_route_message`, `_should_reply`, `_consider_proactive`, `submit_message`, `_respond`；策略辅助在 [decisions.py](../greatsage/decisions.py) | [test_runtime.py](../tests/test_runtime.py), [test_runtime_v02.py](../tests/test_runtime_v02.py) |
+| 文字回答、旁听与主动回应 | [ui/app.js](../ui/app.js) 的消息提交监听器；`POST /api/chat` | [runtime.py](../greatsage/runtime.py): `chat`, `_route_message`, `submit_message`；[reply.py](../greatsage/reply.py): `Responder.should_reply`, `consider_proactive`, `respond`；策略辅助在 [decisions.py](../greatsage/decisions.py) | [test_runtime.py](../tests/test_runtime.py), [test_runtime_v02.py](../tests/test_runtime_v02.py) |
 | API / Ollama 流式聊天 | `POST /api/providers/test`；服务端 `test_provider` | [providers.py](../greatsage/providers.py): `Providers.stream_chat` → [chat_models.py](../greatsage/chat_models.py): `stream_chat`；`MeteredChatOpenAI`, `NamedToolChatOllama` | [test_providers.py](../tests/test_providers.py), [test_probe_providers.py](../tests/test_probe_providers.py) |
-| 全局指令与现成 Skills | [ui/app.js](../ui/app.js): `refreshSkills`；`/api/skills` 系列接口 | [skills.py](../greatsage/skills.py): `SkillsManager.import_path`, `select`, `set_enabled`；[runtime.py](../greatsage/runtime.py): `_build_context` | [test_skills.py](../tests/test_skills.py), [test_runtime.py](../tests/test_runtime.py) |
+| 全局指令与现成 Skills | [ui/app.js](../ui/app.js): `refreshSkills`；`/api/skills` 系列接口 | [skills.py](../greatsage/skills.py): `SkillsManager.import_path`, `select`, `set_enabled`；[reply.py](../greatsage/reply.py): `Responder.build_context` | [test_skills.py](../tests/test_skills.py), [test_runtime.py](../tests/test_runtime.py) |
 | 语音语言、音色与播放 | [ui/app.js](../ui/app.js): `AudioPlayer.enqueue`, `next`, `stop`, `notify`；`POST /api/playback` | [runtime.py](../greatsage/runtime.py): `_speak_worker`, `playback`, `interrupt`（转发／发起停止）；[playback.py](../greatsage/playback.py): `Playback.speak_worker`, `receipt`, `stop`, `prune`，校验每句身份／顺序与一次性停止回执；[providers.py](../greatsage/providers.py): `synthesize`, `voices` | [test_providers.py](../tests/test_providers.py), [test_runtime.py](../tests/test_runtime.py), [test_audio_player.py](../tests/test_audio_player.py), [scripts/smoke_desktop.cjs](../scripts/smoke_desktop.cjs) |
 | 继续旧会话、新会话与重启入口 | [ui/session-workspace.js](../ui/session-workspace.js): `setupSessionWorkspace`；`GET/POST /api/sessions`、`POST /api/sessions/{id}/activate` | [runtime.py](../greatsage/runtime.py): `activate_session`, `reset_session`, `_switch_session`, `note_interaction`；[sessions.py](../greatsage/sessions.py): `SessionsMixin.active_session`, `activate_session`, `sessions`；历史分页仍由 `MemoryStore.history_page` 提供 | [test_sessions.py](../tests/test_sessions.py), [test_workbench_api.py](../tests/test_workbench_api.py) |
 | 切换中断、旧审批与迟到结果 | `session` 事件、会话工作台与显式继续任务 | [runtime.py](../greatsage/runtime.py): `_switch_session`, `_wait_session_cleanup`, `_invalidate_audio`, `_respond`；[tasks.py](../greatsage/tasks.py): `suspend_for_session`, `_stop_active`, `_guard`, `_schedule`, `resume` | [test_task_session_lifecycle.py](../tests/test_task_session_lifecycle.py), [test_sessions.py](../tests/test_sessions.py) |
 | 按会话查任务与产物 | [ui/work.js](../ui/work.js): `setSessionFilter`, `refreshTasks`；`GET /api/tasks?session_id=...`、`/api/artifacts?session_id=...` | [task_store.py](../greatsage/task_store.py): `tasks`；[artifacts.py](../greatsage/artifacts.py): `artifacts`，含跨会话修订任务关联 | [test_workbench_api.py](../tests/test_workbench_api.py) |
-| 显式长期记忆与冲突 | [ui/app.js](../ui/app.js): `renderMemories`；[ui/memory.js](../ui/memory.js): `setupMemoryPanel`；`/api/memories`, `/api/memory/conflicts` | [runtime.py](../greatsage/runtime.py): `_remember_explicit`, `add_memory_checked`；[memory.py](../greatsage/memory.py): `add_memory`, `conflicts`, `resolve_conflict` | [test_memory_v02.py](../tests/test_memory_v02.py), [test_runtime_v02.py](../tests/test_runtime_v02.py) |
+| 显式长期记忆与冲突 | [ui/app.js](../ui/app.js): `renderMemories`；[ui/memory.js](../ui/memory.js): `setupMemoryPanel`；`/api/memories`, `/api/memory/conflicts` | [reply.py](../greatsage/reply.py): `Responder.remember_explicit`, `add_memory_checked`（`Runtime` 保留同名转发）；[memory.py](../greatsage/memory.py): `add_memory`, `conflicts`, `resolve_conflict` | [test_memory_v02.py](../tests/test_memory_v02.py), [test_runtime_v02.py](../tests/test_runtime_v02.py) |
 | 自动提取设置、手动提取与状态 | [ui/structured-memory.js](../ui/structured-memory.js): `setupStructuredMemory`；`PUT /api/settings`、`GET/POST /api/memory/extraction` | [runtime.py](../greatsage/runtime.py): `request_memory_extraction`, `memory_extraction_status`, `pause_background`（转发）；[memory_jobs.py](../greatsage/memory_jobs.py): `MemoryJobs.request`, `status`, `cycle`, `extract`, `pause`, `identity`, `set_attention`, `revoke`；[settings.py](../greatsage/settings.py): `_validate` | [test_memory_runtime.py](../tests/test_memory_runtime.py), [test_settings.py](../tests/test_settings.py), [test_server.py](../tests/test_server.py) |
 | LangMem 提取与原文证据校验 | 后台 `Runtime.extract_memories` → `MemoryJobs.extract`；[ui/memory.js](../ui/memory.js): `showRecord` → [ui/structured-memory.js](../ui/structured-memory.js): `appendStructuredEvidence`；`GET /api/records/{id}` | [memory_extraction.py](../greatsage/memory_extraction.py): `MemoryFact`, `NoMemory`, `plan_sources`, `extraction_budget_version`, `ProviderMemoryModel._agenerate`, `extract_memory_proposals`；[structured_memory.py](../greatsage/structured_memory.py): `extraction_sources`, `defer_extraction_sources`, `_validate_extraction_sources`, `_validate_extraction_item`, `save_extraction` | [test_memory_extraction.py](../tests/test_memory_extraction.py), [test_structured_memory.py](../tests/test_structured_memory.py), [test_memory_runtime.py](../tests/test_memory_runtime.py) |
 | 提取候选确认、拒绝与冲突 | `GET /api/memory/candidates`、`POST /api/memory/candidates/{id}/resolve`；冲突复用 `/api/memory/conflicts/{id}` | [structured_memory.py](../greatsage/structured_memory.py): `memory_candidates_list`, `resolve_memory_candidate`, `_structured_conflicts`；[ui/structured-memory.js](../ui/structured-memory.js): `renderCandidates`, `resolveCandidate`；[ui/memory.js](../ui/memory.js): `refreshConflicts` | [test_structured_memory.py](../tests/test_structured_memory.py), [test_server.py](../tests/test_server.py), [scripts/smoke_desktop.cjs](../scripts/smoke_desktop.cjs) |
 | 实体、关系与证据浏览 | `GET /api/memory/entities?q=`、`GET /api/memory/entities/{id}`；[ui/structured-memory.js](../ui/structured-memory.js): `refreshEntities`, `showEntity` | [structured_memory.py](../greatsage/structured_memory.py): `_entity_id`, `_entity_records`, `memory_entities`, `memory_entity`；修改／删除跳回 `renderMemories` 既有入口 | [test_structured_memory.py](../tests/test_structured_memory.py), [test_server.py](../tests/test_server.py), [scripts/smoke_desktop.cjs](../scripts/smoke_desktop.cjs) |
-| 历史检索与回答上下文 | [ui/app.js](../ui/app.js): `scheduleHistorySearch`；`GET /api/memory/search` | 手动搜索：[memory.py](../greatsage/memory.py): `search`；回答检索：[runtime.py](../greatsage/runtime.py): `_semantic_context`, `_build_context` → `MemoryStore.context`；[semantic.py](../greatsage/semantic.py): `semantic_search`, `fuse`；[budget.py](../greatsage/budget.py): `TokenCounter.count` | [test_memory.py](../tests/test_memory.py), [test_memory_v02.py](../tests/test_memory_v02.py), [test_semantic.py](../tests/test_semantic.py) |
+| 历史检索与回答上下文 | [ui/app.js](../ui/app.js): `scheduleHistorySearch`；`GET /api/memory/search` | 手动搜索：[memory.py](../greatsage/memory.py): `search`；回答检索：[reply.py](../greatsage/reply.py): `Responder.semantic_context`, `build_context` → `MemoryStore.context`；[semantic.py](../greatsage/semantic.py): `semantic_search`, `fuse`；[budget.py](../greatsage/budget.py): `TokenCounter.count` | [test_memory.py](../tests/test_memory.py), [test_memory_v02.py](../tests/test_memory_v02.py), [test_semantic.py](../tests/test_semantic.py) |
 | 摘要压缩、向量索引、后台重试 | [ui/memory.js](../ui/memory.js): `setupMemoryPanel`；`/api/memory/index`, `/api/background/retry` | [runtime.py](../greatsage/runtime.py): `_schedule_compression`, `_background_cycle`, `_compress`, `_index_pending`（转发）；[memory_jobs.py](../greatsage/memory_jobs.py): `MemoryJobs.schedule`, `cycle`, `compress`, `index_pending`；[memory.py](../greatsage/memory.py): `compression_batch`, `save_summary`；[background.py](../greatsage/background.py): `BackgroundState` | [test_runtime_v02.py](../tests/test_runtime_v02.py), [test_memory_v02.py](../tests/test_memory_v02.py), [test_semantic.py](../tests/test_semantic.py) |
 | 纠正 / 删除内容和派生数据 | [ui/app.js](../ui/app.js): `renderMemories`, `renderHistory`；`PUT/DELETE /api/memories/{record_id}`, `/api/history/{record_id}` | [runtime.py](../greatsage/runtime.py): `before_delete`；[memory.py](../greatsage/memory.py): `revise_message`, `revise_memory`, `delete_message`, `delete_memory`, `_delete_derived`；关联清理见 [audit.py](../greatsage/audit.py), [artifacts.py](../greatsage/artifacts.py) | [test_memory.py](../tests/test_memory.py), [test_memory_v02.py](../tests/test_memory_v02.py), [test_runtime_v02.py](../tests/test_runtime_v02.py), [test_audit.py](../tests/test_audit.py) |
 | 导入 / 更新 / 检索资料 | [ui/work.js](../ui/work.js): `setupWork`；`/api/materials` 系列接口 | [materials.py](../greatsage/materials.py): `collect_markdown`, `split_markdown`, `MaterialsMixin.import_materials`, `rescan_materials`, `search_chunks` | [test_materials.py](../tests/test_materials.py), [test_server.py](../tests/test_server.py) |
@@ -141,7 +142,7 @@ flowchart LR
     Pending --> R
     U["POST /api/chat → Runtime.chat"] --> S["Runtime.submit_message"]
     R --> S
-    S -. "reply_task" .-> O["Runtime._respond"]
+    S -. "reply_task" .-> O["Responder.respond"]
     O --> L["Providers.stream_chat → chat_models.stream_chat"]
     L --> O
     O -. "response_delta / WebSocket" .-> UI["ui/app.js onEvent"]
@@ -150,7 +151,7 @@ flowchart LR
     P --> F["POST /api/playback → Runtime.playback"]
 ```
 
-旁听 / 主动模式还经 `_should_reply` / `_consider_proactive` 判断；桌面声音属于观察输入。语音统一经 Pipecat 管线；原服务保留分段快照，Deepgram 可选原生流式。实际起播由客户端回执衡量，不能把音频生成完成当成已经播放。
+旁听 / 主动模式还经 `Responder.should_reply` / `consider_proactive` 判断；桌面声音属于观察输入。语音统一经 Pipecat 管线；原服务保留分段快照，Deepgram 可选原生流式。实际起播由客户端回执衡量，不能把音频生成完成当成已经播放。
 
 `transcript.turn_id` 固定到原话轮，迟到的上一轮 final 更新原行，不覆盖下一轮临时文字。`voice_turn` 只携带身份、`speech_phase` 和 `pending_turns` 元数据；首页与监控从 `voice_status.audio_status` 刷新共享快照。流式 `pending_turns` 统计已本地结束但仍在确认或提交的话轮，不含仍在说话的当前轮次。停止或失败后的临时文字标为“未完成，未提交”，会话切换清空实时列表。
 
@@ -172,9 +173,9 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    R["Runtime._respond"] --> S["_semantic_context → Providers.embed"]
+    R["Responder.respond"] --> S["semantic_context → Providers.embed"]
     S -. "to_thread；有超时" .-> V["VectorIndexMixin.semantic_search"]
-    V --> B["_build_context"]
+    V --> B["build_context"]
     B --> M["MemoryStore.context / SkillsManager.select / TokenCounter.count"]
     H["_schedule_compression → MemoryJobs.schedule"] -. "compression_task" .-> C["MemoryJobs.cycle"]
     C --> X["MemoryJobs.compress → compression_batch → 模型摘要 → save_summary"]
@@ -267,7 +268,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    L["Runtime._respond 收到工具调用"] --> S["TaskManager.start_action"]
+    L["Responder.respond 收到工具调用"] --> S["TaskManager.start_action"]
     S -. "后台任务" .-> G["AgentGraphs.run → _tool"]
     G --> C["TaskManager._call"]
     C --> V["validate_arguments → tools.decide"]
@@ -304,7 +305,7 @@ flowchart LR
 ```powershell
 # 从界面路径找服务端处理函数；从函数定义找所有调用点。
 rg -n -F '/api/inspector' ui greatsage tests
-rg -n '^\s*(async )?def (_respond|before_delete)\(' greatsage/runtime.py
+rg -n '^\s*(async )?def (respond|before_delete)\(' greatsage/reply.py greatsage/runtime.py
 rg -n -F 'before_delete(' greatsage tests
 # 从屏幕上的事件 / 错误提示反查生产者与消费者。
 rg -n -F 'approval_requested' greatsage ui tests
