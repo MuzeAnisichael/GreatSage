@@ -19,9 +19,9 @@ from .background import BackgroundState
 from .budget import TokenCounter, request_bytes
 from .correction_voice import CorrectionVoice
 from .decisions import triage, default_reply, decision_messages, parse_decision, DECISION_SCHEMA, CONFLICT_SCHEMA
-from .echo import EchoGuard, decode_reference
 from .memory import MemoryStore
 from .memory_jobs import MemoryJobs
+from .playback import Playback
 from .providers import Providers
 from .settings import SettingsStore
 from .skills import SkillsManager
@@ -99,17 +99,9 @@ class Runtime:
         self.housekeeping_task: asyncio.Task | None = None
         self.mic_speaking = False
         self.pending_desktop = None
-        self.playing = False
-        self.played_texts = deque(maxlen=8)
+        self.player = Playback(self)
         self.generated_texts = deque(maxlen=8)
         self.recent_transcripts = deque(maxlen=20)
-        self.audio_cache: dict[str, tuple[float, bytes, str]] = {}
-        self.playback_references: dict[str, tuple[float, bytes]] = {}
-        self.playback_items: dict[str, dict] = {}
-        self.playback_index = -1
-        self.active_audio_id = None
-        self.pending_stop = None
-        self.echo = EchoGuard()
         self.last_echo_audit = 0.0
         self.last_proactive = 0.0
         self.last_decision = 0.0
@@ -1180,19 +1172,10 @@ class Runtime:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
-        self.playing = False
-        self.audio_cache.clear()
-        self.playback_references.clear()
-        self.playback_items.clear()
         self.trace_times.clear()
-        self.playback_index = -1
-        self.active_audio_id = None
-        self.echo.clear()
         # Only the latest stop command can produce a receipt; it cannot restore state.
-        self.pending_stop = {"interrupt_id": uuid.uuid4().hex, "generation": self.generation,
-                             "session_id": self.session_id, "data_epoch": self.data_epoch,
-                             "started": interrupt_started}
-        await self.emit("interrupt", {"reason": reason, **{key: self.pending_stop[key]
+        pending_stop = self.player.stop(interrupt_started)
+        await self.emit("interrupt", {"reason": reason, **{key: pending_stop[key]
                         for key in ("interrupt_id", "generation", "session_id")}}, persist=False)
         await self.set_state("listening" if self.listening else "idle")
 
@@ -1439,133 +1422,48 @@ class Runtime:
                     pending, self.pending_desktop = self.pending_desktop, None
                     await self._consider_proactive(*pending)
 
+    # Spoken reply delivery lives in playback.Playback; these names stay on
+    # Runtime for the API, task manager and tests.
+    @property
+    def playing(self):
+        return self.player.playing
+
+    @property
+    def played_texts(self):
+        return self.player.played_texts
+
+    @property
+    def audio_cache(self):
+        return self.player.audio_cache
+
+    @property
+    def playback_references(self):
+        return self.player.playback_references
+
+    @property
+    def playback_items(self):
+        return self.player.playback_items
+
+    @property
+    def active_audio_id(self):
+        return self.player.active_audio_id
+
+    @property
+    def pending_stop(self):
+        return self.player.pending_stop
+
+    @property
+    def echo(self):
+        return self.player.echo
+
     async def _speak_worker(self, queue, trace, generation, speech_end, config, source_ids=None):
-        index = 0
-        session_id = self.session_id
-        while True:
-            text = await queue.get()
-            if text is None:
-                return True
-            if generation != self.generation:
-                return False
-            started = time.time()
-            translation_snapshot = None
-            try:
-                voice_text = text
-                if config.get("voice_language") != config.get("output_language"):
-                    language = config["voice_language"]
-                    translation = [
-                        {"role": "system", "content": f"Translate the input into {language}. Output only the translation."},
-                        {"role": "user", "content": text}]
-                    llm = self._provider("llm")
-                    if TokenCounter(llm, self.data_dir).count(translation) > llm.get("context_tokens", 8192) - llm.get("max_tokens", 768) - 128:
-                        raise ValueError("语音翻译文本超过上下文预算，保留文字输出。")
-                    translation_snapshot = await self.snapshot_request(trace, 'voice_translation', translation, list(source_ids or []), provider=llm)
-                    voice_text = ""
-                    async for item in self.providers.stream_chat(llm, translation):
-                        if generation != self.generation:
-                            return False
-                        voice_text += item.get("text", "")
-                        if item.get('usage'):
-                            await self.emit('usage', {'component': 'llm', 'purpose': 'voice_translation', 'usage': item['usage'], 'source_ids': list(source_ids or [])}, trace)
-                    self.memory.finish_snapshot(translation_snapshot, 'completed')
-                    translation_snapshot = None
-                result = await self.providers.synthesize(self._provider("tts"), voice_text, config["voice_language"])
-            except asyncio.CancelledError:
-                if translation_snapshot: self.memory.finish_snapshot(translation_snapshot, 'cancelled')
-                await self.emit('usage', {'component': 'llm' if translation_snapshot else 'tts', 'purpose': 'voice_translation' if translation_snapshot else 'speech', 'remote_usage': 'unknown_after_cancellation'}, trace)
-                raise
-            except Exception as exc:
-                if translation_snapshot: self.memory.finish_snapshot(translation_snapshot, 'failed')
-                await self.emit("error", {"message": str(exc), "component": "tts", "fallback": "text_only"}, trace)
-                return False
-            if generation != self.generation:
-                return False
-            key = uuid.uuid4().hex
-            self.audio_cache[key] = (time.time(), result["audio"], result["mime"])
-            try:
-                reference = await asyncio.to_thread(decode_reference, result["audio"], result["mime"])
-                if generation != self.generation:
-                    return False
-                self.playback_references[key] = (time.time(), reference)
-            except (ValueError, RuntimeError):
-                await self.emit("echo_reference_unavailable", {"component": "tts"}, trace)
-            if generation != self.generation or session_id != self.session_id:
-                return False
-            self.trace_times.setdefault(trace, speech_end)
-            self.playback_items[key] = {"generation": generation, "session_id": session_id,
-                                        "index": index, "trace_id": trace, "text": voice_text,
-                                        "source_ids": list(source_ids or []), "created": time.time(),
-                                        "sequence": -1, "finished": False}
-            await self.emit("audio", {"url": f"/api/audio/{key}", "mime": result["mime"], "text": voice_text,
-                                      "index": index, "audio_id": key, "generation": generation,
-                                      "session_id": session_id}, trace, False)
-            await self.emit("metrics", {"component": "tts", "synthesis_ms": round((time.time()-started)*1000),
-                                       "audio_ready_ms": round((time.time()-speech_end)*1000),
-                                       "usage": result.get("usage", {}), "index": index}, trace)
-            index += 1
+        return await self.player.speak_worker(queue, trace, generation, speech_end, config, source_ids)
 
     async def playback(self, playing, *, audio_id="", generation=None, session_id="",
                        sequence=0, interrupt_id="", client_elapsed_ms=None, had_audio=False):
-        """Accept only issued clips and ordered receipts; stop acknowledgements are metadata only."""
-        if interrupt_id:
-            pending = self.pending_stop
-            if (playing or not pending or interrupt_id != pending["interrupt_id"]
-                    or generation != self.generation or generation != pending["generation"]
-                    or session_id != self.session_id or session_id != pending["session_id"]
-                    or pending["data_epoch"] != self.data_epoch):
-                return False
-            self.pending_stop = None
-            await self.emit("metrics", {"component": "playback", "session_id": session_id,
-                                       "interrupt_id": interrupt_id,
-                                       "interrupt_to_stop_ack_ms": round((time.perf_counter()-pending["started"])*1000),
-                                       "client_stop_ms": client_elapsed_ms, "had_audio": had_audio,
-                                       "measurement": "client_pause_ack_received"})
-            return True
-        item = self.playback_items.get(audio_id)
-        if (not item or generation != self.generation or generation != item["generation"]
-                or session_id != self.session_id or session_id != item["session_id"]
-                or item["finished"] or sequence <= item["sequence"]
-                or item["index"] < self.playback_index):
-            return False
-        item["sequence"] = sequence
-        item["finished"] = not playing
-        self.playback_index = item["index"]
-        already_playing = self.playing and self.active_audio_id == audio_id
-        self.active_audio_id = audio_id if playing else None
-        text, trace_id = item["text"], item["trace_id"]
-        self.playing = playing
-        if playing:
-            if already_playing:
-                return True  # HTMLMediaElement may emit playing again after a buffering pause.
-            reference = self.playback_references.pop(audio_id, None)
-            self.echo.clear()
-            if reference:
-                self.echo.set_reference(reference[1], time.time())
-            self.played_texts.append((time.time(), text))
-            await self.set_state("speaking", trace_id)
-            if self.trace_times.get(trace_id) is not None:
-                first_audio_ms = round((time.time()-self.trace_times[trace_id])*1000)
-                self.trace_times[trace_id] = None
-                await self.emit("metrics", {"component": "playback",
-                                           "first_audio_ms": first_audio_ms,
-                                           "client_event_to_playing_ms": client_elapsed_ms,
-                                           "audio_id": audio_id, "source_ids": item["source_ids"],
-                                           "measurement": "client_playing_ack_received"}, trace_id)
-        else:
-            self.audio_cache.pop(audio_id, None)
-            self.playback_references.pop(audio_id, None)
-            self.echo.clear()
-            await self.set_state("responding" if self.reply_task and not self.reply_task.done()
-                                 else "listening" if self.listening else "idle", trace_id)
-            if self.pending_desktop and not self.mic_speaking:
-                pending, self.pending_desktop = self.pending_desktop, None
-                await self._consider_proactive(*pending)
-        await self.emit("playback", {"playing": playing, "text": text, "audio_id": audio_id,
-                                    "generation": generation, "session_id": session_id,
-                                    "index": item["index"], "sequence": sequence,
-                                    "source_ids": item["source_ids"]}, trace_id)
-        return True
+        return await self.player.receipt(playing, audio_id=audio_id, generation=generation,
+                                         session_id=session_id, sequence=sequence, interrupt_id=interrupt_id,
+                                         client_elapsed_ms=client_elapsed_ms, had_audio=had_audio)
 
     # Background memory maintenance lives in memory_jobs.MemoryJobs; these
     # entry points stay on Runtime for the API, tests and instance overrides.
@@ -1717,11 +1615,7 @@ class Runtime:
                 for path in (self.data_dir / "recordings").glob("*.wav"):
                     if path.stat().st_mtime < cutoff:
                         path.unlink(missing_ok=True)
-                self.audio_cache = {k: v for k, v in self.audio_cache.items() if now-v[0] < 180}
-                self.playback_references = {k: v for k, v in self.playback_references.items() if now-v[0] < 180}
-                self.playback_items = {k: v for k, v in self.playback_items.items() if now-v["created"] < 180}
-                if self.pending_stop and time.perf_counter() - self.pending_stop["started"] > 60:
-                    self.pending_stop = None
+                self.player.prune(now)
                 next_cleanup = now + 60
             if self._background_enabled and not self._foreground_busy():
                 self._schedule_compression()
