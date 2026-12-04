@@ -16,6 +16,11 @@ _ENCODINGS = {}
 _LOCK = threading.RLock()
 
 
+def request_bytes(messages: list[dict]) -> int:
+    """Conservative model input budget including message envelopes and escapes."""
+    return len(json.dumps(messages, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
 def encoding_name(config):
     selected = config.get("tokenizer", "auto")
     if selected != "auto":
